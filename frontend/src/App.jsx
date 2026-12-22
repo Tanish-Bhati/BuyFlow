@@ -62,7 +62,7 @@ function AppRoutes() {
 function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
+      <BrowserRouter basename="/BuyFlow">
         <CartProvider>
           <JourneyProvider>
             <LazyMotion features={domAnimation}>
