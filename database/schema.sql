@@ -1,0 +1,2 @@
+-- Database schema for Customer-Purchase-Journey
+-- Add tables and relationships here later.

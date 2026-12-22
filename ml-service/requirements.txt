@@ -1,0 +1,11 @@
+# Technologies listed for the project:
+# React, Tailwind CSS, Node.js, Express.js, PostgreSQL, Python, FastAPI,
+# JWT, Git, GitHub, Postman
+
+fastapi
+uvicorn[standard]
+pandas
+scikit-learn
+psycopg2-binary
+PyJWT
+python-dotenv

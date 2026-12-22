@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+ml-service/artifacts/
+ml-service/data/*
+!ml-service/data/.gitkeep
+
+# Node
+node_modules/
+.env
+npm-debug.log*
+
+# Build output
+/dist
+/build
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+
+.env
+node_modules/
+
+node_modules/
+.env
+.env.*
+!.env.example
+
+dist/
+build/
+coverage/
+
+*.log
+.DS_Store
