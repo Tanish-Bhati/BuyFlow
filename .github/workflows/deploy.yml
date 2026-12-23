@@ -33,6 +33,8 @@ jobs:
 
       - name: Build React application
         working-directory: frontend
+        env:
+          VITE_API_URL: https://buyflow-wedj.onrender.com/api
         run: npm run build
 
       - name: Upload website
