@@ -143,3 +143,96 @@ test("purchase event failure rolls back the newly created order", async () => {
   assert.ok(statements.includes("ROLLBACK"));
   assert.equal(statements.includes("COMMIT"), false);
 });
+
+test("repeated order submissions return the existing order and purchase event", async () => {
+  const statements = [];
+  let orderInsertParameters;
+  let duplicateLookupParameters;
+  const client = {
+    async query(query, parameters) {
+      const statement = query.replace(/\s+/g, " ").trim();
+      statements.push(statement);
+      if (statement.startsWith("SELECT id, price")) {
+        return { rowCount: 1, rows: [{ id: 12, price: "100.00" }] };
+      }
+      if (statement.startsWith("INSERT INTO orders")) {
+        orderInsertParameters = parameters;
+        return { rowCount: 0, rows: [] };
+      }
+      if (statement.startsWith("SELECT o.id, o.total_amount")) {
+        duplicateLookupParameters = parameters;
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 123,
+              total_amount: "199.00",
+              subtotal: "100.00",
+              purchase_event_id: 555,
+              purchase_event_product_id: 12,
+              purchase_event_type: "PURCHASE_COMPLETED",
+              purchase_event_metadata: { order_id: 123 },
+              purchase_event_created_at: new Date("2026-11-30T00:00:00.000Z"),
+            },
+          ],
+        };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  pool.connect = async () => client;
+  const response = createResponse();
+  const idempotencyKey = "bbe1b862-9f35-4eb6-8a26-2574ef71a12f";
+
+  await createOrder(
+    {
+      user: { id: 42 },
+      body: {
+        idempotency_key: idempotencyKey,
+        items: [{ product_id: 12, quantity: 1 }],
+      },
+    },
+    response
+  );
+
+  assert.equal(response.statusCode, 201);
+  assert.equal(orderInsertParameters[0], 42);
+  assert.equal(orderInsertParameters[2], idempotencyKey);
+  assert.match(statements.find((statement) =>
+    statement.startsWith("INSERT INTO orders")
+  ), /ON CONFLICT \(user_id, idempotency_key\)/);
+  assert.deepEqual(duplicateLookupParameters, [42, idempotencyKey]);
+  assert.equal(response.body.data.order_id, 123);
+  assert.equal(response.body.data.purchase_event.id, 555);
+  assert.equal(
+    statements.some((statement) =>
+      statement.startsWith("INSERT INTO customer_events")
+    ),
+    false
+  );
+  assert.ok(statements.includes("COMMIT"));
+});
+
+test("order creation rejects malformed idempotency keys before connecting", async () => {
+  let connectCalled = false;
+  pool.connect = async () => {
+    connectCalled = true;
+    throw new Error("should not connect");
+  };
+  const response = createResponse();
+
+  await createOrder(
+    {
+      user: { id: 42 },
+      body: {
+        idempotency_key: "not-a-uuid",
+        items: [{ product_id: 12, quantity: 1 }],
+      },
+    },
+    response
+  );
+
+  assert.equal(response.statusCode, 400);
+  assert.equal(connectCalled, false);
+});

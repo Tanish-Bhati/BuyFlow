@@ -27,6 +27,7 @@ function Checkout() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const submissionInProgress = useRef(false);
+  const orderIdempotencyKey = useRef(crypto.randomUUID());
   const navigate = useNavigate();
 
   const handleSubmit = async (event) => {
@@ -44,6 +45,7 @@ function Checkout() {
       const result = await apiRequest("/orders", {
         method: "POST",
         body: JSON.stringify({
+          idempotency_key: orderIdempotencyKey.current,
           items: cartItems.map((item) => ({
             product_id: item.id,
             quantity: item.quantity,

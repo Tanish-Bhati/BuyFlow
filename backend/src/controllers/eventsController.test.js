@@ -108,6 +108,7 @@ test("journey reads use only the authenticated user's ID", async () => {
   let queryParameters;
   pool.query = async (query, parameters) => {
     assert.match(query, /WHERE ce\.user_id = \$1/);
+    assert.match(query, /ce\.idempotency_key/);
     queryParameters = parameters;
     return { rows: [] };
   };

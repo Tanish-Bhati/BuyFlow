@@ -11,6 +11,9 @@ import { useAuth } from "./AuthContext";
 import { apiRequest } from "../lib/api";
 
 const JourneyContext = createContext(null);
+const EVENT_PERSISTENCE_ERROR =
+  "Some customer journey activity may not have been saved.";
+const JOURNEY_LOAD_ERROR = "Unable to load your saved customer journey.";
 
 function getItemsSnapshot(items) {
   return items.map((item) => ({
@@ -29,11 +32,28 @@ function normalizeEvent(event) {
     timestamp: event.created_at,
     productId: event.product_id,
     productName: event.product_name,
+    idempotencyKey: event.idempotency_key ?? null,
     metadata: {
       ...(event.metadata ?? {}),
       ...(event.category ? { category: event.category } : {}),
     },
   };
+}
+
+function mergeEvents(persistedEvents, localEvents) {
+  const seen = new Set();
+
+  return [...persistedEvents, ...localEvents].filter((event) => {
+    const identity = event.idempotencyKey
+      ? `${event.eventType}:${event.idempotencyKey}`
+      : `id:${event.id}`;
+    if (seen.has(identity)) {
+      return false;
+    }
+
+    seen.add(identity);
+    return true;
+  });
 }
 
 export function JourneyProvider({ children }) {
@@ -58,6 +78,61 @@ export function JourneyProvider({ children }) {
   );
   const eventSequence = useRef(0);
   const eventRequestKeys = useRef(new Set());
+  const pendingEventRequests = useRef(new Map());
+  const inFlightEventRequests = useRef(new Set());
+
+  const persistEventRequest = useCallback(async (requestKey, request) => {
+    if (inFlightEventRequests.current.has(requestKey)) {
+      return false;
+    }
+
+    inFlightEventRequests.current.add(requestKey);
+    try {
+      await apiRequest("/events", {
+        method: "POST",
+        body: JSON.stringify(request.payload),
+      });
+      pendingEventRequests.current.delete(requestKey);
+      setEventState((current) => {
+        if (
+          userId !== request.userId ||
+          (current.userId !== null && current.userId !== request.userId)
+        ) {
+          return current;
+        }
+
+        const currentEvents =
+          current.userId === request.userId ? current.events : [];
+        const hasPendingEvents = [...pendingEventRequests.current.values()].some(
+          (pendingRequest) => pendingRequest.userId === request.userId
+        );
+        return {
+          userId: request.userId,
+          events: mergeEvents(currentEvents, [request.event]),
+          error:
+            !hasPendingEvents && current.error === EVENT_PERSISTENCE_ERROR
+              ? ""
+              : current.error,
+        };
+      });
+      return true;
+    } catch (error) {
+      console.error("Failed to persist customer journey event:", error);
+      setEventState((current) =>
+        userId === request.userId &&
+        (current.userId === null || current.userId === request.userId)
+          ? {
+              ...current,
+              userId: request.userId,
+              error: EVENT_PERSISTENCE_ERROR,
+            }
+          : current
+      );
+      return false;
+    } finally {
+      inFlightEventRequests.current.delete(requestKey);
+    }
+  }, [userId]);
 
   useEffect(() => {
     let active = true;
@@ -74,20 +149,38 @@ export function JourneyProvider({ children }) {
         }
 
         if (active) {
-          setEventState({
-            userId,
-            events: result.data.map(normalizeEvent),
-            error: "",
+          const persistedEvents = result.data.map(normalizeEvent);
+          setEventState((current) => {
+            const pendingEvents = [
+              ...pendingEventRequests.current.values(),
+            ].filter((request) => request.userId === userId);
+
+            return {
+              userId,
+              events: mergeEvents(
+                persistedEvents,
+                current.userId === userId ? current.events : []
+              ),
+              error: pendingEvents.length ? EVENT_PERSISTENCE_ERROR : "",
+            };
           });
         }
       })
       .catch((error) => {
         if (error.name !== "AbortError" && active) {
           console.error("Unable to restore the customer journey:", error);
-          setEventState({
-            userId,
-            events: [],
-            error: "Unable to load your saved customer journey.",
+          setEventState((current) => {
+            const pendingEvents = [
+              ...pendingEventRequests.current.values(),
+            ].filter((request) => request.userId === userId);
+
+            return {
+              userId,
+              events: current.userId === userId ? current.events : [],
+              error: pendingEvents.length
+                ? EVENT_PERSISTENCE_ERROR
+                : JOURNEY_LOAD_ERROR,
+            };
           });
         }
       })
@@ -104,7 +197,7 @@ export function JourneyProvider({ children }) {
     };
   }, [loadVersion, userId]);
 
-  const retryJourney = useCallback(() => {
+  const retryJourney = useCallback(async () => {
     if (!userId) {
       return;
     }
@@ -112,8 +205,16 @@ export function JourneyProvider({ children }) {
     setEventState((current) =>
       current.userId === userId ? { ...current, error: "" } : current
     );
+    const pendingEvents = [...pendingEventRequests.current.entries()].filter(
+      ([, request]) => request.userId === userId
+    );
+    await Promise.all(
+      pendingEvents.map(([requestKey, request]) =>
+        persistEventRequest(requestKey, request)
+      )
+    );
     setLoadVersion((version) => version + 1);
-  }, [userId]);
+  }, [persistEventRequest, userId]);
 
   const recordEvent = useCallback(
     (eventType, eventData = {}, idempotencyKey = null) => {
@@ -121,15 +222,12 @@ export function JourneyProvider({ children }) {
         return;
       }
 
-      const requestKey = idempotencyKey
-        ? `${user.id}:${idempotencyKey}`
-        : null;
-      if (requestKey && eventRequestKeys.current.has(requestKey)) {
+      const eventKey = idempotencyKey ?? crypto.randomUUID();
+      const requestKey = `${user.id}:${eventKey}`;
+      if (eventRequestKeys.current.has(requestKey)) {
         return;
       }
-      if (requestKey) {
-        eventRequestKeys.current.add(requestKey);
-      }
+      eventRequestKeys.current.add(requestKey);
 
       const timestamp = new Date().toISOString();
       const id = `${Date.now()}-${eventSequence.current + 1}`;
@@ -139,41 +237,25 @@ export function JourneyProvider({ children }) {
         id,
         eventType,
         timestamp,
+        idempotencyKey: eventKey,
         ...eventData,
       };
 
-      setEventState((current) => ({
+      const request = {
         userId: user.id,
-        events:
-          current.userId === user.id
-            ? [...current.events, event]
-            : [event],
-        error: current.userId === user.id ? current.error : "",
-      }));
-
-      const metadata = { ...(event.metadata ?? {}) };
-
-      apiRequest("/events", {
-        method: "POST",
-        body: JSON.stringify({
+        event,
+        payload: {
           product_id: event.productId ?? null,
           event_type: eventType,
-          metadata,
-          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
-        }),
-      }).catch((error) => {
-        console.error("Failed to persist customer journey event:", error);
-        setEventState((current) =>
-          current.userId === user.id
-            ? {
-                ...current,
-                error: "Some customer journey activity may not have been saved.",
-              }
-            : current
-        );
-      });
+          metadata: { ...(event.metadata ?? {}) },
+          idempotency_key: eventKey,
+        },
+      };
+      pendingEventRequests.current.set(requestKey, request);
+
+      void persistEventRequest(requestKey, request);
     },
-    [user]
+    [persistEventRequest, user]
   );
 
   const trackProductView = useCallback(

@@ -89,7 +89,8 @@ async function createEvent(request, response) {
 async function getEvents(request, response) {
   try {
     const result = await pool.query(
-      `SELECT ce.id, ce.product_id, ce.event_type, ce.metadata, ce.created_at,
+      `SELECT ce.id, ce.product_id, ce.event_type, ce.idempotency_key,
+              ce.metadata, ce.created_at,
               p.name AS product_name, p.category
        FROM customer_events ce
        LEFT JOIN products p ON p.id = ce.product_id

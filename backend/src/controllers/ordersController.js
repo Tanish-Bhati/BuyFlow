@@ -3,18 +3,29 @@ const { pool } = require("../config/db");
 const MAX_INTEGER = 2147483647;
 const MAX_QUANTITY = 10000;
 const MAX_TOTAL_CENTS = 9999999999;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isPositiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0 && value <= MAX_INTEGER;
 }
 
 async function createOrder(request, response) {
-  const { items } = request.body ?? {};
+  const body = request.body ?? {};
+  const { items } = body;
+  const idempotencyKey = body.idempotency_key ?? null;
 
   if (!Array.isArray(items) || items.length === 0) {
     return response.status(400).json({
       success: false,
       message: "items must be a non-empty array",
+    });
+  }
+
+  if (idempotencyKey !== null && !UUID_PATTERN.test(idempotencyKey)) {
+    return response.status(400).json({
+      success: false,
+      message: "idempotency_key must be a valid UUID",
     });
   }
 
@@ -105,11 +116,71 @@ async function createOrder(request, response) {
     }
 
     const orderResult = await client.query(
-      `INSERT INTO orders (user_id, total_amount)
-       VALUES ($1, $2)
+      `INSERT INTO orders (user_id, total_amount, idempotency_key)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, idempotency_key)
+         WHERE idempotency_key IS NOT NULL
+       DO NOTHING
        RETURNING id`,
-      [request.user.id, totalAmount]
+      [request.user.id, totalAmount, idempotencyKey]
     );
+
+    if (orderResult.rowCount === 0) {
+      const existingOrderResult = await client.query(
+        `SELECT o.id, o.total_amount,
+                COALESCE(
+                  (SELECT SUM(oi.price * oi.quantity)
+                   FROM order_items oi
+                   WHERE oi.order_id = o.id),
+                  0
+                ) AS subtotal,
+                ce.id AS purchase_event_id,
+                ce.product_id AS purchase_event_product_id,
+                ce.event_type AS purchase_event_type,
+                ce.metadata AS purchase_event_metadata,
+                ce.created_at AS purchase_event_created_at
+         FROM orders o
+         LEFT JOIN LATERAL (
+           SELECT id, product_id, event_type, metadata, created_at
+           FROM customer_events
+           WHERE user_id = o.user_id
+             AND event_type = 'PURCHASE_COMPLETED'
+             AND metadata->>'order_id' = o.id::text
+           ORDER BY id
+           LIMIT 1
+         ) ce ON TRUE
+         WHERE o.user_id = $1 AND o.idempotency_key = $2`,
+        [request.user.id, idempotencyKey]
+      );
+      const existingOrder = existingOrderResult.rows[0];
+
+      if (!existingOrder || !existingOrder.purchase_event_id) {
+        throw new Error("The existing order could not be restored.");
+      }
+
+      const existingSubtotal = Number(existingOrder.subtotal);
+      const existingTotal = Number(existingOrder.total_amount);
+      await client.query("COMMIT");
+      transactionStarted = false;
+
+      return response.status(201).json({
+        success: true,
+        message: "Order created successfully",
+        data: {
+          order_id: existingOrder.id,
+          subtotal: existingSubtotal,
+          delivery: existingTotal - existingSubtotal,
+          total_amount: existingTotal,
+          purchase_event: {
+            id: existingOrder.purchase_event_id,
+            product_id: existingOrder.purchase_event_product_id,
+            event_type: existingOrder.purchase_event_type,
+            metadata: existingOrder.purchase_event_metadata,
+            created_at: existingOrder.purchase_event_created_at,
+          },
+        },
+      });
+    }
 
     const orderId = orderResult.rows[0].id;
 

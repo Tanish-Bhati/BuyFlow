@@ -31,9 +31,13 @@ CREATE TABLE IF NOT EXISTS orders (
     id SERIAL PRIMARY KEY,
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     total_amount DECIMAL(10, 2) NOT NULL,
+    idempotency_key UUID,
     status VARCHAR(50) DEFAULT 'completed',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE orders
+    ADD COLUMN IF NOT EXISTS idempotency_key UUID;
 
 CREATE TABLE IF NOT EXISTS order_items (
     id SERIAL PRIMARY KEY,
@@ -84,6 +88,9 @@ CREATE INDEX IF NOT EXISTS idx_customer_events_event_type
     ON customer_events(event_type);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_events_idempotency
     ON customer_events(user_id, event_type, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_user_idempotency
+    ON orders(user_id, idempotency_key)
     WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_cart_items_user_id
     ON cart_items(user_id);
