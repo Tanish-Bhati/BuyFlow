@@ -57,6 +57,7 @@ export function JourneyProvider({ children }) {
     userId && (loadedUserId !== userId || loadedVersion !== loadVersion)
   );
   const eventSequence = useRef(0);
+  const eventRequestKeys = useRef(new Set());
 
   useEffect(() => {
     let active = true;
@@ -115,9 +116,19 @@ export function JourneyProvider({ children }) {
   }, [userId]);
 
   const recordEvent = useCallback(
-    (eventType, eventData = {}) => {
+    (eventType, eventData = {}, idempotencyKey = null) => {
       if (!user || eventType === "PURCHASE_COMPLETED") {
         return;
+      }
+
+      const requestKey = idempotencyKey
+        ? `${user.id}:${idempotencyKey}`
+        : null;
+      if (requestKey && eventRequestKeys.current.has(requestKey)) {
+        return;
+      }
+      if (requestKey) {
+        eventRequestKeys.current.add(requestKey);
       }
 
       const timestamp = new Date().toISOString();
@@ -148,6 +159,7 @@ export function JourneyProvider({ children }) {
           product_id: event.productId ?? null,
           event_type: eventType,
           metadata,
+          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
         }),
       }).catch((error) => {
         console.error("Failed to persist customer journey event:", error);
@@ -165,7 +177,7 @@ export function JourneyProvider({ children }) {
   );
 
   const trackProductView = useCallback(
-    (product) => {
+    (product, idempotencyKey) => {
       recordEvent("PRODUCT_VIEWED", {
         productId: product.id,
         productName: product.name,
@@ -173,7 +185,7 @@ export function JourneyProvider({ children }) {
           category: product.category,
           price: product.price,
         },
-      });
+      }, idempotencyKey);
     },
     [recordEvent]
   );

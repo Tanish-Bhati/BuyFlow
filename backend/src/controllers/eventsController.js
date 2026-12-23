@@ -6,12 +6,15 @@ const EVENT_TYPES = new Set([
   "CHECKOUT_STARTED",
 ]);
 const MAX_INTEGER = 2147483647;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 async function createEvent(request, response) {
   const body = request.body ?? {};
   const productId = body.product_id ?? null;
   const { event_type: eventType } = body;
   const metadata = body.metadata ?? {};
+  const idempotencyKey = body.idempotency_key ?? null;
 
   if (typeof eventType !== "string" || !EVENT_TYPES.has(eventType)) {
     return response.status(400).json({
@@ -39,11 +42,28 @@ async function createEvent(request, response) {
     });
   }
 
+  if (idempotencyKey !== null && !UUID_PATTERN.test(idempotencyKey)) {
+    return response.status(400).json({
+      success: false,
+      message: "idempotency_key must be a valid UUID",
+    });
+  }
+
   try {
     await pool.query(
-      `INSERT INTO customer_events (user_id, product_id, event_type, metadata)
-       VALUES ($1, $2, $3, $4::jsonb)`,
-      [request.user.id, productId, eventType, JSON.stringify(metadata)]
+      `INSERT INTO customer_events
+         (user_id, product_id, event_type, idempotency_key, metadata)
+       VALUES ($1, $2, $3, $4, $5::jsonb)
+       ON CONFLICT (user_id, event_type, idempotency_key)
+         WHERE idempotency_key IS NOT NULL
+       DO NOTHING`,
+      [
+        request.user.id,
+        productId,
+        eventType,
+        idempotencyKey,
+        JSON.stringify(metadata),
+      ]
     );
 
     return response.status(201).json({

@@ -145,12 +145,19 @@ event types are `PRODUCT_VIEWED`, `ADD_TO_CART`, `CHECKOUT_STARTED`, and
 {
   "product_id": 1,
   "event_type": "PRODUCT_VIEWED",
+  "idempotency_key": "bbe1b862-9f35-4eb6-8a26-2574ef71a12f",
   "metadata": {
     "category": "Accessories",
     "price": 1499
   }
 }
 ```
+
+For product views, the frontend creates one UUID per product-detail visit and
+reuses it if that visit's event request is repeated. The backend scopes this
+key to the authenticated user and event type; a later visit uses a new key and
+is recorded separately. Initialize existing databases with `npm run db:init`
+to add the idempotency column and unique index.
 
 `GET /api/events` returns only the authenticated user's events.
 

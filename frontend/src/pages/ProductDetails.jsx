@@ -100,8 +100,8 @@ function ProductDetails() {
 
   useEffect(() => {
     if (product && lastViewedProductId.current !== product.id) {
-      trackProductView(product);
       lastViewedProductId.current = product.id;
+      trackProductView(product, crypto.randomUUID());
     }
   }, [product, trackProductView]);
 

@@ -48,9 +48,13 @@ CREATE TABLE IF NOT EXISTS customer_events (
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     product_id INTEGER REFERENCES products(id),
     event_type VARCHAR(50) NOT NULL,
+    idempotency_key UUID,
     metadata JSONB,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE customer_events
+    ADD COLUMN IF NOT EXISTS idempotency_key UUID;
 
 CREATE TABLE IF NOT EXISTS cart_items (
     id SERIAL PRIMARY KEY,
@@ -78,6 +82,9 @@ CREATE INDEX IF NOT EXISTS idx_customer_events_product_id
     ON customer_events(product_id);
 CREATE INDEX IF NOT EXISTS idx_customer_events_event_type
     ON customer_events(event_type);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_events_idempotency
+    ON customer_events(user_id, event_type, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_cart_items_user_id
     ON cart_items(user_id);
 

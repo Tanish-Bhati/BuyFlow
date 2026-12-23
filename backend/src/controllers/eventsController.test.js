@@ -25,12 +25,15 @@ test.afterEach(() => {
 });
 
 test("event creation derives ownership from the authenticated user", async () => {
+  let queryText;
   let queryParameters;
-  pool.query = async (_query, parameters) => {
+  pool.query = async (query, parameters) => {
+    queryText = query;
     queryParameters = parameters;
     return { rowCount: 1, rows: [] };
   };
   const response = createResponse();
+  const idempotencyKey = "bbe1b862-9f35-4eb6-8a26-2574ef71a12f";
 
   await createEvent(
     {
@@ -39,6 +42,7 @@ test("event creation derives ownership from the authenticated user", async () =>
         user_id: 99,
         product_id: 12,
         event_type: "PRODUCT_VIEWED",
+        idempotency_key: idempotencyKey,
         metadata: { productName: "Catalog product" },
       },
     },
@@ -48,6 +52,32 @@ test("event creation derives ownership from the authenticated user", async () =>
   assert.equal(response.statusCode, 201);
   assert.equal(queryParameters[0], 42);
   assert.equal(queryParameters[0] === 99, false);
+  assert.equal(queryParameters[3], idempotencyKey);
+  assert.match(queryText, /ON CONFLICT \(user_id, event_type, idempotency_key\)/);
+});
+
+test("event creation rejects malformed idempotency keys", async () => {
+  let queryCalled = false;
+  pool.query = async () => {
+    queryCalled = true;
+    return { rowCount: 1, rows: [] };
+  };
+  const response = createResponse();
+
+  await createEvent(
+    {
+      user: { id: 42 },
+      body: {
+        product_id: 12,
+        event_type: "PRODUCT_VIEWED",
+        idempotency_key: "not-a-uuid",
+      },
+    },
+    response
+  );
+
+  assert.equal(response.statusCode, 400);
+  assert.equal(queryCalled, false);
 });
 
 test("purchase completion cannot be submitted through the client event API", async () => {
