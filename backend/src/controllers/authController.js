@@ -10,19 +10,35 @@ const {
 const PASSWORD_ROUNDS = 12;
 const DEFAULT_SESSION_SECONDS = 7 * 24 * 60 * 60;
 
+
 function setSessionCookie(response, userId, expiresInSeconds) {
   const token = jwt.sign(
     { sub: String(userId) },
     getJwtSecret(),
     { expiresIn: expiresInSeconds, issuer: JWT_ISSUER }
   );
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+
+  const isProduction = process.env.NODE_ENV === "production";
+  const sameSite = isProduction ? "None" : "Lax";
+  const secure = isProduction ? "; Secure" : "";
 
   response.setHeader(
     "Set-Cookie",
-    `${COOKIE_NAME}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${expiresInSeconds}${secure}`
+    `${COOKIE_NAME}=${token}; HttpOnly; Path=/; SameSite=${sameSite}; Max-Age=${expiresInSeconds}${secure}`
   );
 }
+
+function clearSessionCookie(response) {
+  const isProduction = process.env.NODE_ENV === "production";
+  const sameSite = isProduction ? "None" : "Lax";
+  const secure = isProduction ? "; Secure" : "";
+
+  response.setHeader(
+    "Set-Cookie",
+    `${COOKIE_NAME}=; HttpOnly; Path=/; SameSite=${sameSite}; Max-Age=0${secure}`
+  );
+}
+
 
 function clearSessionCookie(response) {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
